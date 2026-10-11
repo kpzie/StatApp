@@ -1,19 +1,21 @@
 {
   "name": "statline",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "StatLine – individual soccer & basketball game stat tracker (PWA + Android APK via Capacitor)",
   "private": true,
   "scripts": {
     "test": "node --test tests/stats.test.js tests/ai.test.js",
     "serve": "npx --yes http-server www -p 8080 -c-1",
-    "assets": "capacitor-assets generate --android --assetPath assets",
-    "sync": "cap sync android",
+    "assets": "capacitor-assets generate --android --ios --assetPath assets",
+    "sync": "cap sync",
     "apk": "npm run sync && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
+    "@capacitor-community/keep-awake": "^8.0.1",
     "@capacitor/android": "^8.5.3",
     "@capacitor/core": "^8.5.3",
     "@capacitor/filesystem": "^8.1.4",
+    "@capacitor/ios": "^8.5.3",
     "@capacitor/share": "^8.0.3"
   },
   "devDependencies": {

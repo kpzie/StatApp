@@ -37,6 +37,14 @@ optional free-form question) or **✨ Analyze this game** on a finished game.
 The debug APK is signed with the standard Android debug key, which is fine for installing on your
 own devices. It cannot be uploaded to Google Play; that needs a release build signed with your own key.
 
+## iOS (iPhone / iPad)
+
+The `ios/` folder is a Capacitor iOS project (Swift Package Manager, iOS 15+, built with Xcode 26 / iOS 26 SDK). Android 16 (API 36) is targeted on the Android side.
+
+* **CI:** the *Build iOS (simulator)* workflow compiles it on a macOS runner on every push. That proves the project builds; it does **not** produce an installable app.
+* **To run on a real iPhone or publish to the App Store** you need a Mac with Xcode 26 and an Apple Developer Program membership (US$99/year): `npm install && npx cap sync ios && npx cap open ios`, select your team under *Signing & Capabilities*, then *Product ▸ Archive*. Without a Mac, a cloud macOS build service or signed CI with an App Store Connect API key is the alternative.
+* iPhone is locked to portrait; iPad rotates freely. The screen stays awake during a live game via the native keep-awake plugin.
+
 ## Publish on Google Play (signed .aab)
 
 Play needs a signed Android App Bundle, not the debug APK. CI builds one automatically once you add signing secrets.

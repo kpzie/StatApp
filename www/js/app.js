@@ -4,7 +4,7 @@
   const SL = window.StatLine;
   const SPORTS = SL.SPORTS;
   const STORE_KEY = 'statline.v1';
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
 
   // ---------- tiny DOM helper ----------
   function h(tag, attrs) {
@@ -446,6 +446,8 @@
   let wakeLock = null;
   async function keepAwake(on) {
     try {
+      const KA = isNative() && window.Capacitor.Plugins && window.Capacitor.Plugins.KeepAwake;
+      if (KA) { await (on ? KA.keepAwake() : KA.allowSleep()); return; }
       if (on && navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen');
       else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
     } catch (e) { /* not supported */ }
