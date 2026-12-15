@@ -164,3 +164,19 @@ table.totals td:last-child { text-align: right; font-variant-numeric: tabular-nu
 label.check { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; font-size: 14px; }
 label.check input { width: auto; flex: none; }
 select { width: 100%; }
+
+/* v1.3: accessibility helpers */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.sheet h3:focus { outline: none; }
+
+/* v1.3: live tracker additions */
+.clock-hint { margin-top: 6px; }
+.clock-hint[hidden] { display: none; }
+.recent-list { padding: 4px 6px 4px 12px; }
+.recent-row { min-height: 44px; border-bottom: 1px solid var(--line); }
+.recent-row:last-child { border-bottom: 0; }
+.recent-row .when { width: 48px; font-variant-numeric: tabular-nums; }
+.icon-btn.small-x { min-width: 44px; height: 40px; font-size: 20px; background: transparent; color: var(--muted); }
+.live-banner { border-color: var(--bad); }
+.live-banner .chip { flex: none; }

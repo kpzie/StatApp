@@ -1,5 +1,5 @@
 /* Offline cache for the installable web version. Bump CACHE when files change. */
-const CACHE = 'statline-v1.2.0';
+const CACHE = 'statline-v1.3.0';
 const FILES = [
   './', './index.html', './css/styles.css', './js/stats.js', './js/ai.js', './js/app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'

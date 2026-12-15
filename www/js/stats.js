@@ -176,8 +176,10 @@
 
   // ---------- CSV ----------
   function csvCell(v) {
-    const s = v == null ? '' : String(v);
-    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    let s = v == null ? '' : String(v);
+    // Spreadsheet apps run text that starts with = + - @ as a formula; prefix it so it stays plain text.
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
 
   function gamesToCsv(sport, players, games) {
@@ -194,7 +196,7 @@
       const p = byId[g.playerId] || {};
       const d = gameDerived(g);
       const line = [g.date, p.name, p.number, p.position, p.team, g.opponent, g.location,
-        g.scoreFor, g.scoreAgainst, resultOf(g), (g.seconds / 60).toFixed(1)]
+        g.scoreFor, g.scoreAgainst, resultOf(g), ((g.seconds || 0) / 60).toFixed(1)]
         .concat(S.keys.map(k => g.stats[k] || 0))
         .concat(extra.map(k => (d[k] == null ? '' : Number(d[k]).toFixed(2))));
       rows.push(line.map(csvCell).join(','));
@@ -202,9 +204,84 @@
     return rows.join('\n');
   }
 
+  // ---------- Live event log ----------
+  // Each tap is stored as { id: tileId, t: game seconds when tapped }. Games saved by v1.2 and earlier
+  // stored plain tile ids; those are read as { id, t: null }.
+  function tileById(sport, id) {
+    const S = SPORTS[sport];
+    return S ? S.tiles.filter(function (x) { return x.id === id; })[0] || null : null;
+  }
+  function logEntry(e) {
+    if (typeof e === 'string') return { id: e, t: null };
+    if (e && typeof e.id === 'string') return { id: e.id, t: typeof e.t === 'number' && Number.isFinite(e.t) ? e.t : null };
+    return null;
+  }
+  function normalizeLog(log) {
+    return (Array.isArray(log) ? log : []).map(logEntry).filter(Boolean);
+  }
+  /* Removes the event at index (default: the last one) and reverses its effect on the stats.
+   * Returns { stats, log, removed } where removed is the tile (or null if nothing could be removed). */
+  function removeEvent(sport, stats, log, index) {
+    const list = normalizeLog(log);
+    const i = index == null ? list.length - 1 : index;
+    if (i < 0 || i >= list.length) return { stats: stats, log: list, removed: null };
+    const tile = tileById(sport, list[i].id);
+    const next = list.slice(0, i).concat(list.slice(i + 1));
+    return { stats: tile ? applyDelta(stats, tile.d, -1) : stats, log: next, removed: tile };
+  }
+
+  // ---------- Backup validation ----------
+  function str(v, max) { return v == null ? '' : String(v).slice(0, max || 200); }
+  function count(v) { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; }
+  function cleanStats(sport, raw) {
+    const out = emptyStats(sport);
+    if (raw && typeof raw === 'object') SPORTS[sport].keys.forEach(function (k) { out[k] = count(raw[k]); });
+    return out;
+  }
+  function cleanScore(v) { return v === '' || v == null || Number.isNaN(Number(v)) ? '' : count(v); }
+  /* Checks a backup (or stored data) and returns only well-formed players and games.
+   * Live games come back paused so a restored clock never counts the time the file sat unused,
+   * unless opts.keepClock is set (used when recovering the app's own copy of its data).
+   * Returns { players, games, skipped } or throws if it is not StatLine data at all. */
+  function sanitizeBackup(data, opts) {
+    const keepClock = !!(opts && opts.keepClock);
+    if (!data || !Array.isArray(data.players) || !Array.isArray(data.games)) throw new Error('Not a StatLine backup');
+    let skipped = 0;
+    const players = [], ids = {};
+    data.players.forEach(function (p) {
+      if (!p || typeof p.id !== 'string' || !p.id || !SPORTS[p.sport] || !str(p.name).trim() || ids[p.id]) { skipped++; return; }
+      ids[p.id] = true;
+      const rec = {
+        id: p.id, created: count(p.created), name: str(p.name, 80).trim(), sport: p.sport,
+        number: str(p.number, 4), position: str(p.position, 8), team: str(p.team, 80), side: str(p.side, 10),
+        height: str(p.height, 20), notes: str(p.notes, 2000)
+      };
+      if (p.ai && typeof p.ai.text === 'string') rec.ai = p.ai;
+      players.push(rec);
+    });
+    const games = [], gids = {};
+    data.games.forEach(function (g) {
+      if (!g || typeof g.id !== 'string' || !g.id || typeof g.playerId !== 'string' || !SPORTS[g.sport] || gids[g.id]) { skipped++; return; }
+      gids[g.id] = true;
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(g.date) ? g.date : '1970-01-01';
+      const rec = {
+        id: g.id, created: count(g.created), playerId: g.playerId, sport: g.sport, position: str(g.position, 8),
+        date: date, opponent: str(g.opponent, 80), location: str(g.location, 80),
+        scoreFor: cleanScore(g.scoreFor), scoreAgainst: cleanScore(g.scoreAgainst),
+        status: g.status === 'live' ? 'live' : 'final', seconds: count(g.seconds),
+        runningSince: keepClock && g.status === 'live' && count(g.runningSince) ? count(g.runningSince) : null,
+        stats: cleanStats(g.sport, g.stats), log: normalizeLog(g.log).slice(-400), notes: str(g.notes, 2000)
+      };
+      if (g.ai && typeof g.ai.text === 'string') rec.ai = g.ai;
+      games.push(rec);
+    });
+    return { players: players, games: games, skipped: skipped };
+  }
+
   const api = {
     SPORTS, emptyStats, applyDelta, sumStats, derived, gameDerived,
-    fmt, fmtClock, resultOf, gamesToCsv
+    fmt, fmtClock, resultOf, gamesToCsv, csvCell,
+    tileById, normalizeLog, removeEvent, sanitizeBackup
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
