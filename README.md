@@ -12,7 +12,11 @@ stays on the device.
   steals, blocks, turnovers, fouls. Derived: PTS, REB, FG% / 3P% / FT%, eFG%, TS%, AST/TO,
   Hollinger Game Score, points per 36, per-game averages.
 * Player profiles (jersey #, position, team, foot/hand, height, notes), game log, last-5 filter,
-  per-game trend chart, undo, game clock, editable totals, CSV export, JSON backup/restore.
+  per-game trend chart, game clock, editable totals, CSV export, JSON backup/restore.
+* Live tracking built for the sideline: every tap is time-stamped with the game clock, the **Recent** list
+  shows the last five taps (remove any of them, not just the last), the Undo button names what it will undo,
+  and a **LIVE** banner on the Players and Games screens takes you back to a game in progress.
+* Accessible: pinch-zoom allowed, screen-reader announcements for each tap, labelled dialogs and toggles.
 
 ## AI analysis (bring your own Anthropic API key)
 
@@ -95,7 +99,7 @@ https URL on your phone and use **Add to Home screen** to install it as an app.
 ## Tests
 
 ```bash
-npm test         # unit tests for every stat formula
+npm test         # unit tests for every stat formula, the event log/undo and backup checks
 ```
 
 ## Project layout
@@ -112,9 +116,13 @@ After changing anything in `www/`, run `npx cap sync android` before building.
 
 ## Data & backup
 
-Everything is stored in the app's local storage. **Uninstalling the app or clearing its data erases it.**
-Use **Data ▸ Backup (JSON)** regularly; it opens the Android share sheet so you can send the file to
-Drive, email or another app. **Restore** re-imports it (replace or merge).
+Everything is stored in the app's local storage. On Android and iOS the app also keeps a safety copy in its
+private files and recovers from it automatically if the system clears the web storage (for example when the
+phone runs low on space). **Uninstalling the app or clearing its data still erases everything.**
+Use **Data ▸ Backup (JSON)** regularly; it opens the share sheet so you can send the file to
+Drive, email or another app. **Restore** checks the file first, shows what it contains, and lets you
+**Merge** it into your data, **Replace** everything, or cancel. Damaged entries are skipped.
+The installable web version asks the browser to keep its storage persistent.
 
 ## Metric definitions
 

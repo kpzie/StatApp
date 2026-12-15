@@ -4,7 +4,8 @@
   const SL = window.StatLine;
   const SPORTS = SL.SPORTS;
   const STORE_KEY = 'statline.v1';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
+  const MIRROR_FILE = 'statline-data.json';   // native-only safety copy in app-private storage
 
   // ---------- tiny DOM helper ----------
   function h(tag, attrs) {
@@ -44,9 +45,45 @@
     } catch (e) { /* fall through */ }
     return { players: [], games: [] };
   }
-  function save() {
+  function save(flushNow) {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
     catch (e) { toast('⚠️ Could not save — storage full?'); }
+    scheduleMirror(flushNow);
+  }
+
+  // On Android/iOS, also keep a copy of the data in the app's private files. The system can clear a
+  // WebView's storage (e.g. when the phone is low on space); the copy lets the app recover on next launch.
+  let mirrorTimer = null;
+  function fsPlugin() { return isNative() && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem; }
+  function scheduleMirror(flushNow) {
+    if (!fsPlugin()) return;
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(writeMirror, flushNow ? 0 : 800);
+  }
+  function writeMirror() {
+    mirrorTimer = null;
+    const FS = fsPlugin(); if (!FS) return;
+    try {
+      FS.writeFile({ path: MIRROR_FILE, data: JSON.stringify(db), directory: 'DATA', encoding: 'utf8' }).catch(function () { /* best effort */ });
+    } catch (e) { /* best effort */ }
+  }
+  function flushMirror() { if (mirrorTimer) { clearTimeout(mirrorTimer); writeMirror(); } }
+  async function recoverFromMirror() {
+    const FS = fsPlugin();
+    if (!FS || db.players.length || db.games.length) return;
+    try {
+      const r = await FS.readFile({ path: MIRROR_FILE, directory: 'DATA', encoding: 'utf8' });
+      const clean = SL.sanitizeBackup(JSON.parse(r.data), { keepClock: true });
+      if (!clean.players.length || db.players.length || db.games.length) return;
+      db = { players: clean.players, games: dropOrphans(clean.players, clean.games) };
+      localStorage.setItem(STORE_KEY, JSON.stringify(db));
+      toast('Recovered ' + db.players.length + ' players and ' + db.games.length + ' games from this device');
+      router();
+    } catch (e) { /* no copy yet, or unreadable */ }
+  }
+  function dropOrphans(players, games) {
+    const ids = {}; players.forEach(function (p) { ids[p.id] = true; });
+    return games.filter(function (g) { return ids[g.playerId]; });
   }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function todayStr() {
@@ -65,6 +102,7 @@
     return db.games.filter(function (g) { return g.playerId === id; })
       .sort(function (a, b) { return a.date === b.date ? a.created - b.created : (a.date < b.date ? -1 : 1); });
   };
+  function hasNum(p) { return p && p.number != null && p.number !== ''; }
   function gameSecs(g) { return (g.seconds || 0) + (g.runningSince ? (Date.now() - g.runningSince) / 1000 : 0); }
 
   // ---------- toast / sheet ----------
@@ -73,15 +111,32 @@
     const t = $('#toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2200);
   }
-  function openSheet(title, body, onClose) {
+  // Screen-reader announcement (visually hidden live region)
+  function announce(msg) {
+    const r = $('#sr'); if (!r) return;
+    r.textContent = ''; setTimeout(function () { r.textContent = msg; }, 30);
+  }
+  let sheetReturnFocus = null;
+  function openSheet(title, body) {
     closeSheet();
+    sheetReturnFocus = document.activeElement;
     const wrap = h('div', { id: 'sheetWrap', onclick: function (e) { if (e.target === wrap) closeSheet(); } },
-      h('div', { class: 'sheet' }, h('h3', null, title), body));
+      h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheetTitle' },
+        h('h3', { id: 'sheetTitle', tabindex: '-1' }, title), body));
     document.body.append(wrap);
-    wrap._onClose = onClose;
+    // Move focus into the sheet (to its title, so screen readers read it, without popping up the keyboard).
+    wrap.querySelector('#sheetTitle').focus({ preventScroll: true });
   }
   function closeSheet() {
-    const w = $('#sheetWrap'); if (w) { w.remove(); }
+    const w = $('#sheetWrap'); if (!w) return;
+    w.remove();
+    const f = sheetReturnFocus; sheetReturnFocus = null;
+    if (f && f.isConnected && f.focus) f.focus({ preventScroll: true });
+  }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('#sheetWrap')) closeSheet(); });
+  // Segmented-control button: aria-pressed tells screen readers which option is selected.
+  function segBtn(on, label, onclick, extra) {
+    return h('button', Object.assign({ type: 'button', class: on ? 'on' : '', 'aria-pressed': on ? 'true' : 'false', onclick: onclick }, extra || {}), label);
   }
   function vibrate(ms) { try { if (navigator.vibrate) navigator.vibrate(ms || 12); } catch (e) { /* ignore */ } }
 
@@ -214,6 +269,21 @@
         res ? h('span', { class: 'chip ' + res }, res + ' ' + g.scoreFor + '–' + g.scoreAgainst) : null));
   }
 
+  // Shown on the Players and Games screens while a game is still being tracked, so it is one tap to get back to it.
+  function liveBanner() {
+    const live = db.games.filter(function (g) { return g.status === 'live'; })
+      .sort(function (a, b) { return (b.created || 0) - (a.created || 0); });
+    if (!live.length) return null;
+    return h('div', null, live.map(function (g) {
+      const p = player(g.playerId) || { name: 'Unknown player' };
+      return h('a', { class: 'card tap live-banner', href: '#/game/' + g.id, 'data-sport': g.sport },
+        h('div', { class: 'row' },
+          h('span', { class: 'chip live' }, '● LIVE'),
+          h('div', { class: 'grow ellipsis' }, h('b', null, p.name), ' vs ' + (g.opponent || 'Opponent')),
+          h('span', { class: 'small' }, 'Resume ›')));
+    }));
+  }
+
   // ---------- Players list ----------
   let playerFilter = 'all';
   function viewPlayers() {
@@ -223,11 +293,10 @@
     });
     const wrap = h('div');
     const seg = h('div', { class: 'seg' }, ['all', 'soccer', 'basketball'].map(function (k) {
-      return h('button', {
-        class: playerFilter === k ? 'on' : '',
-        onclick: function () { playerFilter = k; viewPlayers(); }
-      }, k === 'all' ? 'All' : SPORTS[k].icon + ' ' + SPORTS[k].label);
+      return segBtn(playerFilter === k, k === 'all' ? 'All' : SPORTS[k].icon + ' ' + SPORTS[k].label,
+        function () { playerFilter = k; viewPlayers(); });
     }));
+    const banner = liveBanner(); if (banner) wrap.append(banner);
     wrap.append(seg);
     const list = db.players.filter(function (p) { return playerFilter === 'all' || p.sport === playerFilter; })
       .sort(function (a, b) { return a.name.localeCompare(b.name); });
@@ -245,7 +314,7 @@
           : agg.totals.goals + ' G · ' + agg.totals.assists + ' A · ' + agg.gp + ' apps';
       wrap.append(h('a', { class: 'card tap', href: '#/player/' + p.id, 'data-sport': p.sport },
         h('div', { class: 'row' },
-          h('div', { class: 'badge' }, p.number !== '' && p.number != null ? p.number : S.icon),
+          h('div', { class: 'badge' }, hasNum(p) ? p.number : S.icon),
           h('div', { class: 'grow' },
             h('div', { class: 'ellipsis' }, h('b', null, p.name)),
             h('div', { class: 'small muted ellipsis' }, S.icon + ' ' + [p.position, p.team].filter(Boolean).join(' · ')),
@@ -283,10 +352,8 @@
     function drawSeg() {
       sportSeg.textContent = '';
       ['soccer', 'basketball'].forEach(function (k) {
-        sportSeg.append(h('button', {
-          type: 'button', class: sport === k ? 'on' : '', disabled: hasGames && sport !== k,
-          onclick: function () { sport = k; drawSeg(); fillSport(); }
-        }, SPORTS[k].icon + ' ' + SPORTS[k].label));
+        sportSeg.append(segBtn(sport === k, SPORTS[k].icon + ' ' + SPORTS[k].label,
+          function () { sport = k; drawSeg(); fillSport(); }, { disabled: hasGames && sport !== k }));
       });
     }
     drawSeg(); fillSport();
@@ -333,7 +400,7 @@
     const agg = SL.sumStats(p.sport, gs);
     const w = h('div', { 'data-sport': p.sport });
     w.append(h('div', { class: 'card' }, h('div', { class: 'row' },
-      h('div', { class: 'badge' }, p.number !== '' ? p.number : S.icon),
+      h('div', { class: 'badge' }, hasNum(p) ? p.number : S.icon),
       h('div', { class: 'grow' },
         h('b', null, p.name),
         h('div', { class: 'small muted' }, S.icon + ' ' + S.label + (p.position ? ' · ' + p.position : '') + (p.team ? ' · ' + p.team : '')),
@@ -344,8 +411,8 @@
 
     w.append(h('h2', null, 'Performance'));
     w.append(h('div', { class: 'seg' },
-      h('button', { class: profileRange === 'all' ? 'on' : '', onclick: function () { profileRange = 'all'; viewPlayer(id); } }, 'All games (' + all.length + ')'),
-      h('button', { class: profileRange === 'last5' ? 'on' : '', onclick: function () { profileRange = 'last5'; viewPlayer(id); } }, 'Last 5')));
+      segBtn(profileRange === 'all', 'All games (' + all.length + ')', function () { profileRange = 'all'; viewPlayer(id); }),
+      segBtn(profileRange === 'last5', 'Last 5', function () { profileRange = 'last5'; viewPlayer(id); })));
     if (!gs.length) {
       w.append(h('div', { class: 'empty' }, 'No games recorded yet.'));
     } else {
@@ -377,9 +444,10 @@
   function viewGames() {
     setChrome({ title: 'Games', tab: 'games' });
     const w = h('div');
+    const banner = liveBanner(); if (banner) w.append(banner);
     w.append(h('div', { class: 'seg' }, ['all', 'soccer', 'basketball'].map(function (k) {
-      return h('button', { class: gamesFilter === k ? 'on' : '', onclick: function () { gamesFilter = k; viewGames(); } },
-        k === 'all' ? 'All' : SPORTS[k].icon + ' ' + SPORTS[k].label);
+      return segBtn(gamesFilter === k, k === 'all' ? 'All' : SPORTS[k].icon + ' ' + SPORTS[k].label,
+        function () { gamesFilter = k; viewGames(); });
     })));
     const list = db.games.filter(function (g) { return gamesFilter === 'all' || g.sport === gamesFilter; })
       .sort(function (a, b) { return a.date === b.date ? b.created - a.created : (a.date < b.date ? 1 : -1); });
@@ -401,7 +469,7 @@
     }
     const sel = h('select');
     db.players.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (p) {
-      sel.append(h('option', { value: p.id }, SPORTS[p.sport].icon + ' ' + p.name + (p.number !== '' ? ' (#' + p.number + ')' : '')));
+      sel.append(h('option', { value: p.id }, SPORTS[p.sport].icon + ' ' + p.name + (hasNum(p) ? ' (#' + p.number + ')' : '')));
     });
     sel.value = player(playerId) ? playerId : db.players[0].id;
     const date = h('input', { type: 'date', value: todayStr() });
@@ -466,7 +534,11 @@
     const clockEl = h('div', { class: 'clock' });
     const summaryEl = h('div', { class: 'summary' });
     const tileEls = {};
-    let timerBtn;
+    let timerBtn, undoBtn;
+    const recentEl = h('div', { class: 'recent' });
+    let clockTipShown = false;
+    // Shown until the clock is first started, to explain what the clock is for.
+    const hintEl = h('div', { class: 'small muted clock-hint' }, 'Run the clock only while the player is on the field. It counts their minutes played.');
 
     function setScore(key, val) { g[key] = val === '' ? '' : Math.max(0, parseInt(val, 10) || 0); save(); }
     const sf = h('input', { class: 'score-in', type: 'number', inputmode: 'numeric', value: g.scoreFor, placeholder: '–', 'aria-label': 'Our score', onchange: function (e) { setScore('scoreFor', e.target.value); } });
@@ -482,6 +554,42 @@
       summaryEl.textContent = '';
       items.forEach(function (it) { summaryEl.append(h('div', null, h('b', null, it[1]), h('span', null, it[0]))); });
       S.tiles.forEach(function (tile) { if (tileEls[tile.id]) tileEls[tile.id].textContent = tile.show(t); });
+      if (live) drawRecent();
+      hintEl.hidden = !!(g.runningSince || g.seconds);
+    }
+
+    // Recent taps with the game time, newest first; any of them can be removed (not only the last one).
+    function drawRecent() {
+      const log = SL.normalizeLog(g.log);
+      const lastTile = log.length ? SL.tileById(g.sport, log[log.length - 1].id) : null;
+      if (undoBtn) {
+        undoBtn.textContent = lastTile ? '↩ Undo ' + lastTile.label : '↩ Undo';
+        undoBtn.disabled = !log.length;
+      }
+      recentEl.textContent = '';
+      if (!log.length) return;
+      recentEl.append(h('h2', null, 'Recent'));
+      const list = h('div', { class: 'card recent-list' });
+      for (let i = log.length - 1; i >= Math.max(0, log.length - 5); i--) {
+        const e = log[i], tile = SL.tileById(g.sport, e.id);
+        const label = tile ? tile.label : e.id;
+        const when = e.t == null ? '' : SL.fmtClock(e.t);
+        list.append(h('div', { class: 'row recent-row' },
+          h('span', { class: 'small muted when' }, when || '·'),
+          h('span', { class: 'grow' }, label),
+          h('button', {
+            type: 'button', class: 'icon-btn small-x', 'aria-label': 'Remove ' + label + (when ? ' at ' + when : ''),
+            onclick: (function (idx) { return function () { removeAt(idx); }; })(i)
+          }, '×')));
+      }
+      recentEl.append(list);
+    }
+    function removeAt(idx) {
+      const r = SL.removeEvent(g.sport, g.stats, g.log, idx);
+      if (!r.removed && r.log.length === SL.normalizeLog(g.log).length) { toast('Nothing to undo'); return; }
+      g.stats = r.stats; g.log = r.log; save(); refresh(); vibrate(20);
+      const msg = 'Removed: ' + (r.removed ? r.removed.label : 'event');
+      toast(msg); announce(msg);
     }
 
     function tick() { clockEl.textContent = SL.fmtClock(gameSecs(g)); }
@@ -495,9 +603,10 @@
     const head = h('div', { class: 'live-head' },
       h('div', { class: 'row' },
         h('div', { class: 'grow' }, clockEl,
-          h('div', { class: 'small muted' }, (p.number !== '' ? '#' + p.number + ' ' : '') + (p.position || '') + ' · vs ' + (g.opponent || 'Opponent') + ' · ' + fmtDate(g.date))),
+          h('div', { class: 'small muted' }, (hasNum(p) ? '#' + p.number + ' ' : '') + (p.position || '') + ' · vs ' + (g.opponent || 'Opponent') + ' · ' + fmtDate(g.date))),
         live ? (timerBtn = h('button', { class: 'primary', onclick: toggleClock })) : h('span', { class: 'chip' }, 'FINAL')),
-      summaryEl);
+      summaryEl,
+      live ? hintEl : null);
     w.append(head);
 
     w.append(h('div', { class: 'card row' },
@@ -515,10 +624,14 @@
           const cnt = h('div', { class: 'cnt' });
           tileEls[tid] = cnt;
           grid.append(h('button', {
-            class: 'tile ' + (tile.cls || ''), onclick: function () {
+            type: 'button', class: 'tile ' + (tile.cls || ''), onclick: function () {
               g.stats = SL.applyDelta(g.stats, tile.d, 1);
-              g.log = (g.log || []).concat(tid).slice(-400);
+              g.log = SL.normalizeLog(g.log).concat({ id: tid, t: Math.floor(gameSecs(g)) }).slice(-400);
               save(); refresh(); vibrate();
+              announce(tile.label + ', ' + tile.show(g.stats));
+              if (!g.runningSince && !g.seconds && !clockTipShown) {
+                clockTipShown = true; toast('Saved. Start the clock to count minutes played.');
+              }
             }
           }, h('div', { class: 'lbl' }, tile.label), cnt));
         });
@@ -527,14 +640,9 @@
       if (g.sport === 'soccer' && !showGK) {
         w.append(h('div', { class: 'small muted', style: 'margin-top:12px' }, 'Goalkeeper stats appear when the player’s position is GK.'));
       }
+      w.append(recentEl);
       w.append(h('div', { class: 'btn-row', style: 'margin-top:16px' },
-        h('button', {
-          onclick: function () {
-            const last = (g.log || []).pop(); if (!last) { toast('Nothing to undo'); return; }
-            const tile = S.tiles.filter(function (x) { return x.id === last; })[0];
-            g.stats = SL.applyDelta(g.stats, tile.d, -1); save(); refresh(); vibrate(20); toast('Undid: ' + tile.label);
-          }
-        }, '↩ Undo last'),
+        undoBtn = h('button', { type: 'button', onclick: function () { removeAt(null); } }, '↩ Undo'),
         h('button', { onclick: function () { editTotals(g, function () { viewGame(id); }); } }, '✎ Edit totals')));
       w.append(h('button', {
         class: 'primary block', style: 'margin-top:4px', onclick: function () {
@@ -698,7 +806,7 @@
     function drawSeg() {
       seg.textContent = '';
       foci.forEach(function (k) {
-        seg.append(h('button', { class: focus === k ? 'on' : '', onclick: function () { focus = k; drawSeg(); } }, AI.FOCI[k].label));
+        seg.append(segBtn(focus === k, AI.FOCI[k].label, function () { focus = k; drawSeg(); }));
       });
     }
     drawSeg();
@@ -783,6 +891,33 @@
     save();
   }
 
+  // Asks whether a checked backup should replace or be merged into the current data. Nothing changes on Cancel.
+  function restoreSheet(clean) {
+    const n = function (x, word) { return x + ' ' + word + (x === 1 ? '' : 's'); };
+    const info = 'The backup has ' + n(clean.players.length, 'player') + ' and ' + n(clean.games.length, 'game') + '.' +
+      (clean.skipped ? ' ' + n(clean.skipped, 'damaged entry') + ' will be skipped.' : '');
+    function finish(msg) { db.games = dropOrphans(db.players, db.games); save(true); closeSheet(); toast(msg); viewSettings(); }
+    openSheet('Restore backup', h('div', null,
+      h('p', { class: 'small' }, info),
+      h('p', { class: 'small muted' }, 'Merge adds players and games you don’t already have. Replace deletes everything on this device first.'),
+      h('button', {
+        type: 'button', class: 'primary block', onclick: function () {
+          let added = 0;
+          clean.players.forEach(function (p) { if (!player(p.id)) { db.players.push(p); added++; } });
+          clean.games.forEach(function (g) { if (!game(g.id)) { db.games.push(g); added++; } });
+          finish(added ? 'Backup merged' : 'Nothing new in that backup');
+        }
+      }, 'Merge into my data'),
+      h('button', {
+        type: 'button', class: 'danger block', style: 'margin-top:8px', onclick: function () {
+          if (!confirm('Replace ALL players and games on this device with the backup?')) return;
+          db = { players: clean.players, games: clean.games };
+          finish('Backup restored');
+        }
+      }, 'Replace all data'),
+      h('button', { type: 'button', class: 'block', style: 'margin-top:8px', onclick: closeSheet }, 'Cancel')));
+  }
+
   function viewSettings() {
     setChrome({ title: 'Data & backup', tab: 'settings' });
     const w = h('div');
@@ -805,22 +940,22 @@
         const f = e.target.files[0]; if (!f) return;
         const r = new FileReader();
         r.onload = function () {
-          try {
-            const d = JSON.parse(r.result);
-            if (!Array.isArray(d.players) || !Array.isArray(d.games)) throw new Error('Not a StatLine backup');
-            const replace = confirm('Restore backup?\n\nOK = REPLACE all current data\nCancel = keep current data and merge the backup in');
-            if (replace) { db = { players: d.players, games: d.games }; }
-            else {
-              d.players.forEach(function (p) { if (!player(p.id)) db.players.push(p); });
-              d.games.forEach(function (g) { if (!game(g.id)) db.games.push(g); });
-            }
-            save(); toast('Backup restored'); viewSettings();
-          } catch (err) { toast('Restore failed: ' + err.message); }
+          let clean;
+          try { clean = SL.sanitizeBackup(JSON.parse(r.result)); }
+          catch (err) { toast('Restore failed: ' + (err instanceof SyntaxError ? 'not a valid backup file' : err.message)); return; }
+          restoreSheet(clean);
         };
         r.readAsText(f); e.target.value = '';
       }
     });
     w.append(fileInput);
+    if (!isNative() && navigator.storage && navigator.storage.persisted) {
+      const persistNote = h('div', { class: 'small muted', style: 'margin:4px 2px 0' });
+      navigator.storage.persisted().then(function (ok) {
+        persistNote.textContent = ok ? 'This browser keeps StatLine data even when space runs low.' : 'Install StatLine to your home screen so the browser is less likely to clear its data.';
+      }, function () { /* unknown */ });
+      w.append(persistNote);
+    }
     w.append(h('h2', null, '✨ AI analysis'));
     w.append(aiSettingsCard());
     w.append(h('h2', null, 'Other'));
@@ -830,7 +965,7 @@
         class: 'danger', onclick: function () {
           if (!confirm('Erase ALL players and games on this device?')) return;
           if (!confirm('Really erase everything? This cannot be undone.')) return;
-          db = { players: [], games: [] }; save(); toast('All data erased'); viewSettings();
+          db = { players: [], games: [] }; save(true); toast('All data erased'); viewSettings();
         }
       }, 'Erase all data')));
     w.append(h('div', { class: 'small muted', style: 'margin-top:18px' },
@@ -853,4 +988,12 @@
   if ('serviceWorker' in navigator && !isNative() && /^https?:$/.test(location.protocol)) {
     navigator.serviceWorker.register('sw.js').catch(function () { /* offline cache optional */ });
   }
+  // Web: ask the browser not to clear StatLine's storage when space runs low (granted silently for installed apps).
+  if (!isNative() && navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(function () { /* not supported */ });
+  }
+  // Native: write the safety copy before the app goes to the background, and recover from it if storage was wiped.
+  document.addEventListener('visibilitychange', function () { if (document.hidden) flushMirror(); });
+  window.addEventListener('pagehide', flushMirror);
+  if (fsPlugin()) { if (db.players.length || db.games.length) scheduleMirror(); else recoverFromMirror(); }
 })();

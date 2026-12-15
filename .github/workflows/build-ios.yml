@@ -5,6 +5,7 @@ name: Build iOS (simulator)
 on:
   push:
     branches: [main, master]
+  pull_request: {}
   workflow_dispatch: {}
 
 jobs:

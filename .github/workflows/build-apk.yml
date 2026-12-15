@@ -3,6 +3,7 @@ name: Build Android APK
 on:
   push:
     branches: [main, master]
+  pull_request: {}
   workflow_dispatch: {}
 
 jobs:
@@ -10,8 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # true only when the signing secrets have been added to the repo (Settings > Secrets and variables > Actions)
-      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
+      # true only when the signing secrets have been added to the repo (Settings > Secrets and variables > Actions).
+      # Pull requests only build and test; the signed release bundle is made from pushes to main.
+      HAS_KEYSTORE: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
       VERSION_CODE: ${{ github.run_number }}
     steps:
       - name: Checkout
@@ -103,5 +105,5 @@ jobs:
           if-no-files-found: error
 
       - name: Note when signing secrets are missing
-        if: env.HAS_KEYSTORE != 'true'
+        if: env.HAS_KEYSTORE != 'true' && github.event_name != 'pull_request'
         run: echo "::notice::Release .aab skipped - add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS secrets (see README, 'Publish on Google Play')."
